@@ -23,7 +23,7 @@
 | Actor | Kind | Role |
 |---|---|---|
 | Customer | User | Submits a payment and follows it |
-| Operator | User (operations) | Gets `fault` events. Money problems (a rejected refund, a call that timed out) are fixed **in core checking**, with the payment's reference, and the ledger change flows back in as usual; faults from unreadable input are resubmitted once the cause is fixed (Ch. 4 › [Fault events](Chapter_04_Trusting_Facts_and_Eventual_Consistency.md#fault-events)) |
+| Operator | User (operations) | Gets `fault` events, and a `fault-cleared` when a late answer makes a timeout fault moot (D11). Money problems (a rejected refund, a call that timed out) are fixed **in core checking**, with the payment's reference, and the ledger change flows back in as usual; faults from unreadable input are resubmitted once the cause is fixed (Ch. 4 › [Fault events](Chapter_04_Trusting_Facts_and_Eventual_Consistency.md#fault-events)) |
 | Core checking | Legacy system | Debits the source account, and credits it back for a refund. Checks that the account exists, is open and is the customer's. Heard through its ledger changes |
 | Card processor | Third-party service | Credits the card; answers later by webhook |
 
@@ -38,7 +38,7 @@
 | 5 | Payment completed / Payment failed | The payment process | The **outcome**: at most one per payment |
 | 6 | Payment expired | The payment process | A step missed its deadline. Not an outcome: a late answer still counts |
 
-**Policies:** submitted → withdraw; withdrawn → deposit; deposited → completed; withdrawal failed → failed; deposit failed → refund, then failed once refunded; a step past its deadline → expired. **Anything unexpected** (a rejected refund, conflicting answers) becomes a `fault` for the operator.
+**Policies:** submitted → withdraw; withdrawn → deposit; deposited → completed; withdrawal failed → failed; deposit failed → refund, then failed once refunded; a step past its deadline → expired, and a late answer clears that step's fault; a card credit while no outcome is out → completed, even after a decline. **Anything unexpected** (a rejected refund, conflicting answers, a timed-out step) becomes a `fault` for the operator. An outcome, once published, is never withdrawn (D9).
 
 ---
 
@@ -93,7 +93,7 @@ flowchart LR
 | Type | Owner | Consumers | Meaning |
 |---|---|---|---|
 | `PAYMENTS.PAYMENT_COMPLETED` | Payments | Notifications | The money reached the card |
-| `PAYMENTS.PAYMENT_FAILED` | Payments | Notifications | The payment ended without reaching the card, and any money taken was returned; carries a public `reason` |
+| `PAYMENTS.PAYMENT_FAILED` | Payments | Notifications | The payment ended without reaching the card, and any money taken was returned (one exception, D7); carries a public `reason` |
 
 **Format (L1.8):** owned by payments, published as a JSON Schema. The book's envelope; the content is ours.
 
@@ -133,8 +133,8 @@ flowchart LR
 - **Produces:** `PAYMENTS.PAYMENT_COMPLETED`, `PAYMENTS.PAYMENT_FAILED` (its JSON Schema), to Notifications.
 - **Regions:** one (D3).
 - **Guarantees:**
-  - **At most one outcome per payment**, published as one external event; a redelivered event keeps its id. Every payment gets one, except the rare one whose step answered both ways (a conflict), which the operator settles by hand (D9). A payment whose refund was rejected gets its outcome once the operator has posted the refund in core checking.
-  - `PAYMENTS.PAYMENT_FAILED` means any money taken was already returned.
+  - **At most one outcome per payment**, published as one external event; a redelivered event keeps its id. **An outcome is never withdrawn**, completed or failed: a step that later answers the other way becomes a `fault` for the operator (D9). A conflict never leaves a payment without an outcome. A payment gets no outcome only while it waits on the operator: a rejected refund (until the operator posts it in core checking) or a step that never answered.
+  - `PAYMENTS.PAYMENT_FAILED` means any money taken was already returned, except a withdrawal that posts *after* the payment failed (D7), which the operator returns.
   - Only outcomes leave the subsystem; steps and timeouts stay inside.
 
 ### Notifications
@@ -182,7 +182,8 @@ Rebuilt from scratch on 2026-11-13 as a minimal teaching core (the earlier desig
 | D4 | **Anything unexpected is a `fault`** for the operator. No operator API |
 | D5 | **A deadline per step** (withdrawal, deposit, refund), to show the book's *expire* pattern; expiry stays internal |
 | D6 | **Two public reasons:** `insufficient-funds`, `rejected` |
-| D7 | **`PAYMENTS.PAYMENT_FAILED` comes only after any money taken was returned**: the simpler contract, since Notifications never needs a separate "refunded" event |
+| D7 | **`PAYMENTS.PAYMENT_FAILED` comes only after any money taken was returned**: the simpler contract, since Notifications never needs a separate "refunded" event. **One exception:** a withdrawal answered both ways, rejected first and posted after the payment failed (D9). The outcome stands and the operator returns the money in core checking (D10) |
 | D8 | The talk's contract-change example renames **`submittedAt` → `createdAt`** |
-| D9 | **A conflict** (a step that answered both ways) ends with a `fault` and **no outcome**; the operator settles it by hand. Accepted for a case this rare, so the guarantee is *at most one* outcome |
+| D9 | **A conflict** (a step that answered both ways) is always a `fault` for the operator, who settles the money in core checking (D10). Two rules: **(1) success wins while no outcome is out**: a card credit completes the payment even after a decline, and the operator reverses the refund if it posts; **(2) an outcome is never withdrawn**, completed or failed. So a conflict never leaves a payment without an outcome, and the guarantee is *at most one* outcome, exactly one once the operator's fixes are in |
 | D10 | **The operator fixes money problems in core checking**, never by resubmitting: a rejected refund or a timed-out call is posted there by hand with the payment's reference, and the ledger change flows in through payments' usual path. Resubmitting would replay events whose ids consumers already dropped. Resubmission stays for faults from unreadable input |
+| D11 | **A late answer clears its timeout fault.** Payments keeps waiting after a deadline; when the answer comes, it tells the operator the fault is cleared (`fault-cleared`, naming the fault) and carries on, so the operator doesn't fix in core checking what already happened. Stays internal to payments, like expiry |

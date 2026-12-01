@@ -19,7 +19,7 @@
 
 ## 1. Context
 
-From the [L1 spec](PaymentsSystemSpecs.md#5-subsystem-specs): the customer is the dominant actor; the operator gets `fault` events and fixes money problems in core checking ([L1 D10](PaymentsSystemSpecs.md#7-decisions)); payments owns core checking and the card processor; it produces `PAYMENTS.PAYMENT_COMPLETED` and `PAYMENTS.PAYMENT_FAILED` for Notifications and consumes nothing; one region, one account.
+From the [L1 spec](PaymentsSystemSpecs.md#5-subsystem-specs): the customer is the dominant actor; the operator gets `fault` events, and a `fault-cleared` when a late answer makes a timeout fault moot ([L1 D11](PaymentsSystemSpecs.md#7-decisions)), and fixes money problems in core checking ([L1 D10](PaymentsSystemSpecs.md#7-decisions)); payments owns core checking and the card processor; it produces `PAYMENTS.PAYMENT_COMPLETED` and `PAYMENTS.PAYMENT_FAILED` for Notifications and consumes nothing; one region, one account.
 
 ![Payments subsystem: context diagram](diagrams/payments-context.drawio.svg)
 
@@ -29,7 +29,7 @@ From the [L1 spec](PaymentsSystemSpecs.md#5-subsystem-specs): the customer is th
 | Core checking | Both | Driven: we ask it to withdraw and refund. Driving: its ledger changes flow in |
 | Card processor | Both | Driven: we ask it to credit the card. Driving: its results flow in by webhook |
 | Notifications | Driven | Gets `PAYMENTS.*` |
-| Operator | Beside the hexagon | Gets faults through the fault monitor, a common component; fixes money problems in core checking itself, so the fix flows back in as a ledger change |
+| Operator | Beside the hexagon | Gets faults, and their clearing, through the fault monitor, a common component; fixes money problems in core checking itself, so the fix flows back in as a ledger change |
 
 An outside system that both receives and sends appears on both sides, as the book draws it (Ch. 7 › [Macro-level ports and adapters](Chapter_07_Bridging_Intersystem_Gaps.md#macro-level-ports-and-adapters)), and gets an ingress and an egress ESG.
 
@@ -42,8 +42,8 @@ Infrastructure with no business rules, beside the hexagon (L2.5). One region, so
 | Component | Why | Spec |
 |---|---|---|
 | **Event hub** `payments-event-hub` | The only thing connecting the services | [Full spec](#58-event-hub) |
-| **Event lake** `payments-event-lake` | Keeps every event except `fault`, for audit and replay | Reused as in `sut` |
-| **Fault monitor** `payments-event-fault-monitor` | Collects `fault` events for the operator; its operational entry resubmits faults from unreadable input | Reused as in `sut` |
+| **Event lake** `payments-event-lake` | Keeps every event except `fault` and `fault-cleared`, for audit and replay | Reused as in `sut` |
+| **Fault monitor** `payments-event-fault-monitor` | Collects `fault` events for the operator, and marks a fault cleared when its `fault-cleared` arrives; its operational entry resubmits faults from unreadable input | As in `sut`, plus `fault-cleared` |
 | Observability resources | The one domain alert: the rate of `PAYMENT_EXPIRED` by `step` (Ch. 12 › [Domain event metrics](Chapter_12_Optimizing_Observability.md#domain-event-metrics)) | One line |
 | Global resources | The public endpoints the BFF and the card processor's webhook sit behind | One line |
 | Pipeline resources | CI/CD | Named only |
@@ -61,7 +61,7 @@ The book's (Ch. 4 › [Event envelope](Chapter_04_Trusting_Facts_and_Eventual_Co
 | Field | In this subsystem |
 |---|---|
 | `id` | Deterministic: the same fact always gets the same id |
-| `type` | Upper snake case (`PAYMENT_SUBMITTED`); external ones prefixed `PAYMENTS.`; `fault` keeps the framework's name |
+| `type` | Upper snake case (`PAYMENT_SUBMITTED`); external ones prefixed `PAYMENTS.`; `fault` keeps the framework's name, and `fault-cleared` follows it |
 | `timestamp` | When the fact happened, not when it was heard |
 | `partitionKey` | The payment id |
 | `tags` | `source` is always the producing service |
@@ -105,6 +105,7 @@ Every payment event carries the payment as it is, so no consumer ever calls back
 | `PAYMENT_FAILED` | Outcome | Control service | BFF, payments egress ESG | `reason`, copied from the failure that caused it |
 | `PAYMENT_EXPIRED` | Expired | Control service | BFF | `step`: `withdrawal` · `deposit` · `refund` |
 | `fault` | Error | Any service | Fault monitor | The framework's format |
+| `fault-cleared` | Error cleared | Control service | Fault monitor | `faultId`: the step's timeout fault, now moot ([L1 D11](PaymentsSystemSpecs.md#7-decisions)) |
 
 **Internal `reason`:** `insufficient-funds` · `account-closed` · `account-not-found` (also someone else's account) · `card-declined` (any card failure, refused or declined) · `rejected` (anything else).
 
@@ -115,7 +116,7 @@ Every payment event carries the payment as it is, so no consumer ever calls back
 | `PAYMENTS.PAYMENT_COMPLETED` | Out | Payments egress ESG | Notifications | `PAYMENT_COMPLETED` |
 | `PAYMENTS.PAYMENT_FAILED` | Out | Payments egress ESG | Notifications | `PAYMENT_FAILED` |
 
-- Nothing comes in. Only outcomes go out: step events, `PAYMENT_EXPIRED` and `REFUND_FAILED` stay inside.
+- Nothing comes in. Only outcomes go out: step events, `PAYMENT_EXPIRED`, `REFUND_FAILED`, faults and `fault-cleared` stay inside.
 - **Kept:** `payment.id`, `customerId`, `amount`, `currency`, `submittedAt`. **Dropped:** `from`, `to`, `raw`. **Mapped:** `reason` — `insufficient-funds` stays, everything else becomes `rejected`. The format is in the [L1 catalog](PaymentsSystemSpecs.md#4-external-event-catalog).
 
 ### Rules every service follows
@@ -139,7 +140,7 @@ Ours, to run and test without the real outside systems; the test-only exception 
 | `K-3` | Card credit declined. Starts the refund |
 | `K-4` | Card request **refused outright** (`4xx`, an invalid card): the card egress ESG itself emits `DEPOSIT_FAILED` (S3). Starts the refund |
 | `C-5` | Withdrawal succeeds, but the **refund** is rejected (account closed). Pair it with `K-3` |
-| `K-7` | Card credited, but **after** the deposit deadline: `PAYMENT_EXPIRED`, then a late `PAYMENT_COMPLETED` |
+| `K-7` | Card credited, but **after** the deposit deadline: `PAYMENT_EXPIRED` and the deposit's timeout `fault`, then a late `PAYMENT_COMPLETED` and a `fault-cleared` |
 | any other | Success |
 
 - **Not simulated yet:** outside systems down or slow (circuit breaker, retries), and the guarantees that depend on them. They stand, but proving them needs fault simulation.
@@ -153,8 +154,8 @@ Ours, to run and test without the real outside systems; the test-only exception 
 | # | Service | Pattern | Answers to | Consumes | Produces |
 |---|---|---|---|---|---|
 | 1 | `payments-bff` | BFF | The customer | Every step's exit and abort, `DEPOSIT_REQUESTED`, `REFUND_REQUESTED`, `PAYMENT_EXPIRED`, the outcomes | `PAYMENT_SUBMITTED` |
-| 2 | `payments-control-service` | Control service | The business | `PAYMENT_SUBMITTED`, every step's exit and abort | The entries, the outcomes, `PAYMENT_EXPIRED`, `fault` |
-| 3 | `payments-core-checking-egress-gateway` | ESG egress (legacy) | Core checking | `WITHDRAWAL_REQUESTED`, `REFUND_REQUESTED` | Nothing; `fault` on a timeout |
+| 2 | `payments-control-service` | Control service | The business | `PAYMENT_SUBMITTED`, every step's exit and abort | The entries, the outcomes, `PAYMENT_EXPIRED`, `fault`, `fault-cleared` |
+| 3 | `payments-core-checking-egress-gateway` | ESG egress (legacy) | Core checking | `WITHDRAWAL_REQUESTED`, `REFUND_REQUESTED` | Nothing; `fault` on a refused call |
 | 4 | `payments-core-checking-ingress-gateway` | ESG ingress (legacy, CDC) | Core checking | Ledger changes, `WITHDRAWAL_REQUESTED` | `FUNDS_WITHDRAWN`, `WITHDRAWAL_FAILED`, `FUNDS_REFUNDED`, `REFUND_FAILED` |
 | 5 | `payments-card-processor-egress-gateway` | ESG egress (third-party) | The card processor | `DEPOSIT_REQUESTED` | `DEPOSIT_FAILED` on a `4xx` only |
 | 6 | `payments-card-processor-ingress-gateway` | ESG ingress (third-party, webhook) | The card processor | Webhooks, `DEPOSIT_REQUESTED` | `FUNDS_DEPOSITED`, `DEPOSIT_FAILED` |
@@ -238,7 +239,7 @@ Each step shows its event's `timestamp`: when it happened, not when the BFF hear
 
 | # | If it has heard… | `status` | The customer reads |
 |---|---|---|---|
-| 1 | `PAYMENT_FAILED` | `FAILED` (with its `reason`) | The payment failed; any money taken is back |
+| 1 | `PAYMENT_FAILED` | `FAILED` (with its `reason`) | The payment failed; any money taken is back (or, in the rare L1 D7 exception, being returned) |
 | 2 | `PAYMENT_COMPLETED` | `COMPLETED` | Paid |
 | 3 | `REFUND_FAILED` and not `FUNDS_REFUNDED`, **or** `PAYMENT_EXPIRED` for a step whose exit or abort it hasn't heard | `DELAYED` | Taking longer than usual; we're on it. **Not final** |
 | 4 | `DEPOSIT_FAILED`, `REFUND_REQUESTED` or `FUNDS_REFUNDED` | `REFUNDING` | Returning your money |
@@ -307,50 +308,54 @@ Each step shows its event's `timestamp`: when it happened, not when the BFF hear
 | `PAYMENT_COMPLETED` | *Done* | `payment` |
 | `PAYMENT_FAILED` | *Nothing to undo*, *Undone* | `payment`, `reason` copied from the abort that caused it |
 | `PAYMENT_EXPIRED` | *Expired* | `payment`, `step` |
-| `fault` | *Conflict*, *Refund failed* | The payment's events, for the operator |
+| `fault` | *Conflict*, *Refund failed*, *Expired* | The payment's events, for the operator. A timeout fault has a deterministic id per payment and step |
+| `fault-cleared` | *Cleared* | `faultId`: the step's timeout fault |
 
 #### Rules
 
-Each rule depends only on what has been heard for the payment, never on arrival order (L2.12). **Conflict is checked first:** once a step's exit and abort have both been heard, no other rule fires for the payment (S15).
+Each rule depends only on what has been heard for the payment and on **whether its outcome is already out**, never on arrival order otherwise (L2.12). Two rules settle conflicts ([L1 D9](PaymentsSystemSpecs.md#7-decisions)): **success wins while no outcome is out**, and **an outcome is never withdrawn**. "No outcome out" means the control service hasn't emitted `PAYMENT_COMPLETED` or `PAYMENT_FAILED` for the payment.
 
 | Rule | When it has heard… | It emits |
 |---|---|---|
 | Start | `PAYMENT_SUBMITTED` | `WITHDRAWAL_REQUESTED` |
-| Next step | `FUNDS_WITHDRAWN` | `DEPOSIT_REQUESTED` |
-| Nothing to undo | `WITHDRAWAL_FAILED` | `PAYMENT_FAILED` |
-| Done | `FUNDS_DEPOSITED` | `PAYMENT_COMPLETED` |
-| Compensate | `DEPOSIT_FAILED` | `REFUND_REQUESTED` |
-| Undone | `FUNDS_REFUNDED` | `PAYMENT_FAILED` (the deposit's `reason`) |
-| Refund failed | `REFUND_FAILED`, and not `FUNDS_REFUNDED` | `fault`, and **no outcome yet**: the money is still owed. The operator posts the refund **in core checking** with the payment's reference (S14); the ledger change comes in as `FUNDS_REFUNDED`, and *Undone* fires |
-| Conflict | The exit **and** the abort of the withdrawal, or of the deposit | `fault`, and **nothing more for this payment**: no rule fires for it again. The operator sorts it out by hand |
-| Expired | A step's entry, and by its deadline neither its exit nor its abort | `PAYMENT_EXPIRED` with that `step` |
+| Next step | `FUNDS_WITHDRAWN`, and no outcome out | `DEPOSIT_REQUESTED` |
+| Nothing to undo | `WITHDRAWAL_FAILED`, not `FUNDS_WITHDRAWN`, and no outcome out | `PAYMENT_FAILED` |
+| Done | `FUNDS_DEPOSITED`, and no outcome out | `PAYMENT_COMPLETED`, **even after a `DEPOSIT_FAILED`** or with a refund under way |
+| Compensate | `DEPOSIT_FAILED`, not `FUNDS_DEPOSITED`, and no outcome out | `REFUND_REQUESTED` |
+| Undone | `FUNDS_REFUNDED`, not `FUNDS_DEPOSITED`, and no outcome out | `PAYMENT_FAILED` (the deposit's `reason`) |
+| Refund failed | `REFUND_FAILED`, not `FUNDS_REFUNDED`, not `FUNDS_DEPOSITED`, and no outcome out | `fault`, and **no outcome yet**: the money is still owed. The operator posts the refund **in core checking** with the payment's reference (S14); the ledger change comes in as `FUNDS_REFUNDED`, and *Undone* fires |
+| Conflict | The exit **and** the abort of the withdrawal, or of the deposit | `fault`, saying what the operator must settle in core checking (below). The other rules keep running |
+| Expired | A step's entry, and by its deadline neither its exit nor its abort | `PAYMENT_EXPIRED` with that `step`, and that step's timeout `fault` |
+| Cleared | A step's exit or abort, after its *Expired* fired | `fault-cleared` naming that step's timeout fault ([L1 D11](PaymentsSystemSpecs.md#7-decisions)); the answer is then handled as usual |
 
 **Decision table** (Ch. 8 › [Decision tables](Chapter_08_Reacting_to_Events_with_More_Events.md#decision-tables)): what each step's answers lead to. Each cell is a test case.
 
-| Step | Exit only | Abort only | Both |
-|---|---|---|---|
-| Withdrawal | `DEPOSIT_REQUESTED` | `PAYMENT_FAILED` | `fault` (*Conflict*) |
-| Deposit | `PAYMENT_COMPLETED` | `REFUND_REQUESTED` | `fault` (*Conflict*) |
-| Refund | `PAYMENT_FAILED` | `fault` (*Refund failed*) | `PAYMENT_FAILED`: the operator's fix landed |
-| Neither, past the deadline | `PAYMENT_EXPIRED` | | |
+| Step | Exit only | Abort only | Both, no outcome out yet | Both, the abort's outcome already out |
+|---|---|---|---|---|
+| Withdrawal | `DEPOSIT_REQUESTED` | `PAYMENT_FAILED` | `DEPOSIT_REQUESTED` and a `fault`: success wins | `fault` only: `PAYMENT_FAILED` stands and the operator returns the money (L1 D7 exception) |
+| Deposit | `PAYMENT_COMPLETED` | `REFUND_REQUESTED` | `PAYMENT_COMPLETED` and a `fault`: success wins; the operator reverses the refund if it posts | `fault` only: `PAYMENT_FAILED` stands; the card was credited and the refund posted, so the operator settles it in core checking |
+| Refund | `PAYMENT_FAILED` | `fault` (*Refund failed*) | `PAYMENT_FAILED`: the operator's fix landed | — |
+| Neither, past the deadline | `PAYMENT_EXPIRED` and a `fault`; a late answer emits `fault-cleared` and is handled as in the rows above | | | |
 
-- **At most one outcome per payment.** The second answer of a conflicting pair can arrive after the first one's rule already fired (for example `PAYMENT_COMPLETED` is out, then `DEPOSIT_FAILED` arrives). *Conflict* then emits only a `fault` and stops the payment, so no second outcome is ever published.
-- **A deadline is not an outcome** (Ch. 8 › [expire](Chapter_08_Reacting_to_Events_with_More_Events.md#expire)). The rules keep running after `PAYMENT_EXPIRED`: a late exit or abort is handled as usual. Only the BFF and the expiry alert react to it.
-- **Deadlines are configurable per step:** in production 1 day for the withdrawal and the refund (core checking is closed at night) and 1 hour for the card deposit; in demos about 2 minutes. `PAYMENT_EXPIRED` never comes before the deadline and may come somewhat after it; each step's has its own id.
+- **At most one outcome per payment, never withdrawn.** When the exit's outcome is out first (`PAYMENT_COMPLETED`, then `DEPOSIT_FAILED`), the late abort only adds a `fault`: no refund, no second outcome. When the abort's outcome is out, the late exit only adds a `fault` (last column).
+- **A conflict never leaves a payment without an outcome.** A payment waits without one only on the operator: a rejected refund (*Refund failed*), or a step that never answered (*Expired*).
+- **A deadline is not an outcome** (Ch. 8 › [expire](Chapter_08_Reacting_to_Events_with_More_Events.md#expire)). The rules keep running after `PAYMENT_EXPIRED`: a late exit or abort clears the timeout fault and is handled as usual, so the operator doesn't fix in core checking what already happened. Only the BFF, the expiry alert and the operator react to the expiry.
+- **Deadlines are configurable per step:** in production 1 day for the withdrawal and the refund (core checking is closed at night) and 1 hour for the card deposit; in demos about 2 minutes. `PAYMENT_EXPIRED` never comes before the deadline and may come somewhat after it; each step's, and each step's timeout fault, has its own id.
 
 #### Guarantees
 
 - **Duplicate input:** changes nothing.
-- **Late or out-of-order input:** a payment's events can arrive in any order; the rules give the same result.
+- **Late or out-of-order input:** a payment's events can arrive in any order; the rules give the same result, except that an outcome already out stands ([L1 D9](PaymentsSystemSpecs.md#7-decisions)).
+- **At most one outcome, never withdrawn;** a conflict never leaves a payment without one.
 - **Event id:** a rule that fires again emits the same event with the same id, so consumers drop the repeat.
 
 #### Failure behaviour
 
 | Situation | What happens |
 |---|---|
-| The bus is down | Nothing arrives; it catches up from its channel when the bus is back. Deadlines that passed meanwhile emit `PAYMENT_EXPIRED` then |
+| The bus is down | Nothing arrives; it catches up from its channel when the bus is back. Deadlines that passed meanwhile emit `PAYMENT_EXPIRED` and the timeout fault then |
 | An event it can't read | Skipped; a `fault`; the stream keeps moving |
-| A combination the rules don't expect | *Conflict* covers it: `fault` and stop for that payment |
+| A combination the rules don't expect | *Conflict* covers it: a `fault`; an outcome already out stands, otherwise success wins |
 
 **Sources:** Ch. 8 › [Dissecting the Control Service pattern](Chapter_08_Reacting_to_Events_with_More_Events.md#dissecting-the-control-service-pattern), [Entry and exit events](Chapter_08_Reacting_to_Events_with_More_Events.md#entry-and-exit-events), [Abort events](Chapter_08_Reacting_to_Events_with_More_Events.md#abort-events), [Compensating transactions](Chapter_08_Reacting_to_Events_with_More_Events.md#compensating-transactions), [expire](Chapter_08_Reacting_to_Events_with_More_Events.md#expire).
 
@@ -378,7 +383,7 @@ Each rule depends only on what has been heard for the payment, never on arrival 
 
 #### Produces
 
-**Nothing when the call goes through.** Act, then hear back (L2.9): the result, posted or rejected, comes from the ledger through the [core checking ingress ESG](#54-core-checking-ingress-esg). Only a `fault`, below.
+**Nothing when the call goes through.** Act, then hear back (L2.9): the result, posted or rejected, comes from the ledger through the [core checking ingress ESG](#54-core-checking-ingress-esg). A timed-out call publishes nothing either: the step's deadline covers it (S4). Only a `fault` when core checking refuses the call itself, below.
 
 #### Guarantees
 
@@ -389,8 +394,8 @@ Each rule depends only on what has been heard for the payment, never on arrival 
 
 | Situation | What it does | On our bus |
 |---|---|---|
-| Core checking down or closed for the night | Stops calling (circuit breaker); requests wait until it's back | Nothing. Past the 1-day deadline, the control service emits `PAYMENT_EXPIRED` |
-| **The call times out: did it happen?** | Doesn't call again (S4) | A `fault`: the operator checks the ledger for reference `p-7` and, if nothing was posted, posts it **in core checking** by hand (S14). Either way the ledger change comes in as usual |
+| Core checking down or closed for the night | Stops calling (circuit breaker); requests wait until it's back | Nothing. Past the 1-day deadline, the control service emits `PAYMENT_EXPIRED` and a timeout fault, cleared if core checking answers later |
+| **The call times out: did it happen?** | Doesn't call again (S4) | Nothing. If the call did post, the ledger change comes in as usual. If nothing answers by the step's deadline, the control service emits `PAYMENT_EXPIRED` and the step's timeout `fault`: the operator checks the ledger for reference `p-7` and, if nothing was posted, posts it **in core checking** by hand (S14). A late ledger change clears that fault (L1 D11) |
 | Core checking refuses the call itself (malformed, not a business rejection) | Doesn't retry | A `fault`. Business rejections come through the ledger as usual |
 | An event it can't read | Skips it; the stream keeps moving | A `fault` |
 
@@ -450,7 +455,7 @@ No call. It writes the **ledger entry** core checking would have written (posted
 | Situation | What it does | On our bus |
 |---|---|---|
 | The bus is down | Stops reading; resumes from the first unpublished change | Nothing until the bus is back; a repeat has the same id |
-| Core checking or its change feed is down | Nothing to read; catches up when it's back | Nothing. The control service's deadline emits `PAYMENT_EXPIRED` if it lasts |
+| Core checking or its change feed is down | Nothing to read; catches up when it's back | Nothing. If it lasts, the control service's deadline emits `PAYMENT_EXPIRED` and a timeout fault, cleared once the change comes in |
 | A change with a payment reference it can't read | Skips it; the feed keeps moving | A `fault`, with the row |
 
 **Sources:** Ch. 7 › [Ingress – Change Data Capture](Chapter_07_Bridging_Intersystem_Gaps.md#ingress--change-data-capture), [Idempotence](Chapter_07_Bridging_Intersystem_Gaps.md#idempotence), [Semantic transformation](Chapter_07_Bridging_Intersystem_Gaps.md#semantic-transformation).
@@ -493,7 +498,7 @@ No call. It writes the **ledger entry** core checking would have written (posted
 
 | Situation | What it does | On our bus |
 |---|---|---|
-| The processor is down, times out or answers `5xx` | Retries with backoff, same idempotency key | Nothing. Past the 1-hour deadline, the control service emits `PAYMENT_EXPIRED` |
+| The processor is down, times out or answers `5xx` | Retries with backoff, same idempotency key | Nothing. Past the 1-hour deadline, the control service emits `PAYMENT_EXPIRED` and a timeout fault, cleared if the webhook comes later |
 | The processor answers `429` (too many requests) | Slows down and retries, same key | Nothing |
 | The processor refuses the request (`4xx`) | Doesn't retry: an abort, not a fault (S3) | `DEPOSIT_FAILED`, so the refund runs |
 | An event it can't read | Skips it; the stream keeps moving | A `fault` |
@@ -642,9 +647,9 @@ The talk's example (L1 D8): rename **`submittedAt` → `createdAt`** in three de
 
 | Rule | Matches | Goes to |
 |---|---|---|
-| Default channel | Internal events, except `fault` | The stream the domain services read |
-| Faults | `fault` | The fault monitor |
-| Event lake | Every event, internal and external, except `fault` | The event lake |
+| Default channel | Internal events, except `fault` and `fault-cleared` | The stream the domain services read |
+| Faults | `fault`, `fault-cleared` | The fault monitor |
+| Event lake | Every event, internal and external, except `fault` and `fault-cleared` | The event lake |
 | **Egress** *(owned by the [payments egress ESG](#57-payments-egress-esg))* | External events whose type starts with `PAYMENTS.` | The Notifications hub; one target per downstream subsystem |
 
 - **Why the egress rule checks the prefix:** "external" alone would do today, since nothing comes in. The prefix keeps it right if an ingress from another subsystem is added later, so their events are never forwarded on.
@@ -671,8 +676,8 @@ The talk's example (L1 D8): rename **`submittedAt` → `createdAt`** in three de
 
 #### The other common components
 
-- **Event lake** (`payments-event-lake`): keeps every event except `fault`, for audit and replay. As in `sut`.
-- **Fault monitor** (`payments-event-fault-monitor`): collects `fault` events; its operational entry lets the operator **resubmit** faults from unreadable input once the cause is fixed (S1). Money problems are fixed in core checking instead (S14). As in `sut`. The hub's routing is the dead-letter queue; nothing special is built (Ch. 4 › [Fault events](Chapter_04_Trusting_Facts_and_Eventual_Consistency.md#fault-events)).
+- **Event lake** (`payments-event-lake`): keeps every event except `fault` and `fault-cleared`, for audit and replay. As in `sut`.
+- **Fault monitor** (`payments-event-fault-monitor`): collects `fault` events, and marks the named fault cleared when a `fault-cleared` arrives (L1 D11), so the operator doesn't act on it; its operational entry lets the operator **resubmit** faults from unreadable input once the cause is fixed (S1). Money problems are fixed in core checking instead (S14). As in `sut`. The hub's routing is the dead-letter queue; nothing special is built (Ch. 4 › [Fault events](Chapter_04_Trusting_Facts_and_Eventual_Consistency.md#fault-events)).
 - **Observability resources:** one domain alert, on the **rate** of `PAYMENT_EXPIRED` by `step`. A spike pages the operations team; one late payment pages no one (Ch. 12 › [Domain event metrics](Chapter_12_Optimizing_Observability.md#domain-event-metrics)).
 - **Global resources:** the public endpoints the BFF and the card processor's webhook sit behind.
 - **Pipeline resources:** CI/CD.
@@ -683,23 +688,25 @@ The talk's example (L1 D8): rename **`submittedAt` → `createdAt`** in three de
 
 ## 6. Decisions
 
-Rebuilt from scratch on 2026-11-13 as a minimal teaching core (the earlier design is in git history). L1 decisions D1–D8 are in the [L1 spec](PaymentsSystemSpecs.md#7-decisions).
+Rebuilt from scratch on 2026-11-13 as a minimal teaching core (the earlier design is in git history). L1 decisions D1–D11 are in the [L1 spec](PaymentsSystemSpecs.md#7-decisions).
 
 | # | Decision |
 |---|---|
 | S1 | The operator works through the **fault monitor's operational entry**; no operator BFF or domain API |
-| S2 | Anything unexpected (`REFUND_FAILED`, a step's exit and abort both heard) is a **`fault`**. After `REFUND_FAILED` the outcome waits for the operator's fix (S14); after a conflict there is none (S11) |
+| S2 | Anything unexpected (`REFUND_FAILED`, a step's exit and abort both heard, a step past its deadline) is a **`fault`**. After `REFUND_FAILED` the outcome waits for the operator's fix (S14); a conflict still gets an outcome (S17) |
 | S3 | The card processor **refusing a credit (`4xx`)**: the card egress ESG emits `DEPOSIT_FAILED`, so the refund runs |
-| S4 | A **timed-out core checking call** is a `fault`: core checking has no idempotency keys, so it's never retried blindly; the operator checks the ledger first |
+| S4 | A **timed-out core checking call** is never retried blindly (core checking has no idempotency keys) and publishes nothing: the step's deadline fault (S18) tells the operator to check the ledger, and a late answer clears it. A fault of its own would never be cleared, and could lead the operator to post again what already posted ([L1 D11](PaymentsSystemSpecs.md#7-decisions)) |
 | S5 | The payload keeps `from.kind` / `to.kind`, so new sources and destinations need a value, not a field |
 | S6 | **Five internal reasons, two public**: the payments egress ESG's mapping is the talk's curation example |
 | S7 | The BFF shows **`DELAYED`** (not final) both after `REFUND_FAILED` and after a `PAYMENT_EXPIRED` whose step hasn't answered: the same thing for the customer. `GET /payments` has no paging (a demo); `X-Customer-Id` stays as the stand-in for a token |
 | S8 | After L2, the two draw.io diagrams (`payments-context`, `payments-services`) are **regenerated**, replacing the saved edits |
-| S9 | **A step's exit and abort both heard is a conflict:** `fault`, and nothing more for that payment. This replaces the old deposit decision table and its race notes, so the control service **no longer consumes its own `REFUND_REQUESTED`** |
+| S9 | *Replaced by S17.* **A step's exit and abort both heard is a conflict:** `fault`, and nothing more for that payment. This replaces the old deposit decision table and its race notes, so the control service **no longer consumes its own `REFUND_REQUESTED`** |
 | S10 | **Deadlines** are configurable per step: 1 day for the withdrawal and the refund, 1 hour for the deposit; about 2 minutes in demos |
-| S11 | After a **conflict**, the payment gets no outcome; the operator settles it by hand ([L1 D9](PaymentsSystemSpecs.md#7-decisions)). `PAYMENT_FAILED` after a refund copies the deposit's `reason` |
+| S11 | *First half replaced by S17.* After a **conflict**, the payment gets no outcome; the operator settles it by hand ([L1 D9](PaymentsSystemSpecs.md#7-decisions)). `PAYMENT_FAILED` after a refund copies the deposit's `reason` |
 | S12 | **Ingress ESGs keep their own copy of the payment**, built from the entry event they hear (`WITHDRAWAL_REQUESTED` for core checking, `DEPOSIT_REQUESTED` for the card processor), to fill in the snapshot: an outside system's answer knows only its own entry. `K-4` added to the simulation accounts |
 | S13 | **Every card failure is `card-declined`**, whether the processor refuses the request (`4xx`) or declines the credit later (webhook) |
 | S14 | **The operator fixes money problems in core checking**, with the payment's reference: a rejected refund, or a timed-out call that never posted. The ledger change flows in through the ingress ESG and the usual rules take over. Resubmitting can't do it: the fault replays the same events, and their ids are already dropped ([L1 D10](PaymentsSystemSpecs.md#7-decisions)). Review finding L2.14 |
-| S15 | **Conflict is checked first**: once a step's exit and abort are both heard, no other rule fires. Without it, both answers heard together would emit `PAYMENT_COMPLETED` and `REFUND_REQUESTED`. Review finding L2.12 |
-| S16 | The customer **can't see a conflict**: the BFF doesn't hear faults, so the view stays where it was. Accepted: rare, and the operator handles it |
+| S15 | *Replaced by S17.* **Conflict is checked first**: once a step's exit and abort are both heard, no other rule fires. Without it, both answers heard together would emit `PAYMENT_COMPLETED` and `REFUND_REQUESTED`. Review finding L2.12 |
+| S16 | The customer **can't see a conflict**: the BFF doesn't hear faults, so the view shows the outcome that stands. Accepted: rare, and the operator handles it |
+| S17 | **Conflicts follow [L1 D9](PaymentsSystemSpecs.md#7-decisions):** always a `fault`; **success wins while no outcome is out** (*Done* and *Next step* fire even after an abort; *Nothing to undo*, *Compensate*, *Undone* and *Refund failed* need no exit heard and no outcome out); **an outcome is never withdrawn**. So the rules also depend on whether the control service already emitted the outcome. A withdrawal posted after `PAYMENT_FAILED` is returned by the operator ([L1 D7](PaymentsSystemSpecs.md#7-decisions)). Replaces S9, S15 and the first half of S11 |
+| S18 | **A step past its deadline is also a `fault`** (a deterministic id per payment and step), and a late exit or abort emits **`fault-cleared`** naming it ([L1 D11](PaymentsSystemSpecs.md#7-decisions)). `fault-cleared` is routed like `fault`, to the fault monitor only. It is the only fault for a timed-out core checking call (S4) |
