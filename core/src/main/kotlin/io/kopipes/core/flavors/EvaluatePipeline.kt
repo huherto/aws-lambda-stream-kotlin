@@ -253,11 +253,7 @@ class EvaluatePipeline(
 
         override fun build(): EvaluatePipeline {
             val pipelineId = id ?: throw IllegalArgumentException("id is required")
-            val perKey: ((UnitOfWork) -> String)? = if (oneEventPerCorrelationKey) {
-                { uow -> "${uow.correlationKey() ?: error("No correlation key for $pipelineId")}.$pipelineId" }
-            } else {
-                null
-            }
+            val idPerCorrelationKey = if (oneEventPerCorrelationKey) idPerCorrelationKey(pipelineId) else null
             return EvaluatePipeline(
                 id = pipelineId,
                 eventPublisher = eventPublisher,
@@ -273,7 +269,7 @@ class EvaluatePipeline(
                 isEvaluateEvent = isEvaluateEvent,
                 normalizer = normalizer,
                 consistentRead = consistentRead,
-                emittedEventId = emittedEventId ?: perKey,
+                emittedEventId = emittedEventId ?: idPerCorrelationKey,
                 onExpired = onExpired,
                 onCorrelated = onCorrelated,
             )
@@ -283,3 +279,13 @@ class EvaluatePipeline(
 
 /** The key the triggering event was correlated under, without the pipeline's suffix. Set by the normalizer. */
 fun UnitOfWork.correlationKey(): String? = meta?.get("partitionKey")
+
+/**
+ * Emitted event ids of the form `<correlation key>.<pipeline id>`, such as `p-7.complete`.
+ * The id is the same however often the rule fires for a key, so consumers drop the repeats.
+ */
+private fun idPerCorrelationKey(pipelineId: String): (UnitOfWork) -> String = { uow ->
+    val correlationKey = uow.correlationKey()
+        ?: error("No correlation key for $pipelineId")
+    "$correlationKey.$pipelineId"
+}
