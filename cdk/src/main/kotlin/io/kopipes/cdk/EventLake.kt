@@ -8,11 +8,7 @@ import software.amazon.awscdk.services.events.EventPattern
 import software.amazon.awscdk.services.events.Match
 import software.amazon.awscdk.services.events.Rule
 import software.amazon.awscdk.services.events.targets.FirehoseDeliveryStream
-import software.amazon.awscdk.services.kinesisfirehose.Compression
-import software.amazon.awscdk.services.kinesisfirehose.DeliveryStream
-import software.amazon.awscdk.services.kinesisfirehose.EnableLogging
-import software.amazon.awscdk.services.kinesisfirehose.S3Bucket
-import software.amazon.awscdk.services.kinesisfirehose.S3BucketProps
+import software.amazon.awscdk.services.kinesisfirehose.*
 import software.amazon.awscdk.services.logs.LogGroup
 import software.amazon.awscdk.services.logs.RetentionDays
 import software.amazon.awscdk.services.s3.BlockPublicAccess
@@ -78,7 +74,7 @@ class EventLake @JvmOverloads constructor(stack: KopipesStack, id: String, props
         Rule.Builder.create(this, "Rule")
             .ruleName(stack.name("rule"))
             .eventBus(stack.importBus())
-            .eventPattern(EventPattern.builder().detailType(Match.anythingBut(EventHub.FAULT)).build())
+            .eventPattern(EventPattern.builder().detailType(Match.anythingBut(*EventHub.FAULT_TYPES.toTypedArray())).build())
             .targets(listOf(FirehoseDeliveryStream.Builder.create(deliveryStream).build()))
             .build()
 

@@ -32,4 +32,13 @@ interface EventsMicrostore {
 
     fun queryByPk(flow: Flow<UnitOfWork>): Flow<UnitOfWork>
 
+    /**
+     * Claims an item for the event in each unit of work, **first writer wins**. It saves the item, as [save] does from
+     * the [SaveOptions], only if no item has its `pk` and `sk` yet, or the one there holds the same `data` (the
+     * claimant's id). It emits only the units of work that hold the claim: a repeat of the winner passes, any other
+     * claimant is dropped. See [io.kopipes.core.flavors.EvaluatePipeline.Builder.claim].
+     */
+    fun claim(flow: Flow<UnitOfWork>): Flow<UnitOfWork> =
+        throw UnsupportedOperationException("${this::class.simpleName} doesn't support claims")
+
 }

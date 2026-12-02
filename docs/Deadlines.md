@@ -57,6 +57,9 @@ starting a clock never triggers them.
 - **Never early, sometimes late.** TTL deletes an item after its `ttl`, usually within minutes, but AWS allows itself up
   to a couple of days. A deadline is a lower bound. That suits "this is taking too long", not "at 9:00 exactly".
 - **A deadline is not an outcome.** The other rules keep running after it fires; a late answer is handled as usual.
+  If the expiry also raised a fault for the operator, have the service hear its expiry event back, and clear the
+  fault (a `fault-cleared` naming its deterministic id) once the late answer and the expiry are both heard: in
+  examples/payments, `timeout-<step>` and `cleared-<step>`.
 - **One per step.** Each step has its own suffix, so its own deadline item and its own expiry rule.
 
 ## Locally

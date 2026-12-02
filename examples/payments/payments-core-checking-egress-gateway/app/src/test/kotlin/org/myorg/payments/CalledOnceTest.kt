@@ -63,17 +63,17 @@ class CalledOnceTest {
     }
 
     @Test
-    fun `a timed out call is in doubt - a fault for the operator, and never called again`(): Unit = runBlocking {
+    fun `a timed out call is in doubt - no fault of its own (the deadline covers it), and never called again`(): Unit = runBlocking {
         // Arrange
         coreChecking.failWith = { HttpTimeoutException("request timed out") }
 
         // Act
-        val doubt = shouldThrow<CallInDoubt> { calledOnce.debit(p7) }
+        val doubt = calledOnce.debit(p7)
         coreChecking.failWith = null
         val redelivered = calledOnce.debit(p7)
 
         // Assert
-        doubt.message!! shouldContain "Check core checking's ledger for reference p-7"
+        doubt shouldBe Outcome.IN_DOUBT
         redelivered shouldBe Outcome.ALREADY_CALLED
         coreChecking.calls shouldBe listOf("debit p-7")
     }

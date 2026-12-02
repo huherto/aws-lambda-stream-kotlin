@@ -6,16 +6,11 @@ import io.kotest.matchers.collections.shouldHaveSize
 import io.kotest.matchers.nulls.shouldBeNull
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldEndWith
-import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonNull
-import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.buildJsonArray
-import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.put
+import kotlinx.serialization.json.*
 import org.junit.jupiter.api.Test
 import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
-import java.util.Base64
+import java.util.*
 import java.util.zip.GZIPOutputStream
 
 class FaultMonitorTransformTest {
@@ -80,6 +75,27 @@ class FaultMonitorTransformTest {
         notification.subject shouldBe "Fault: acct-1,us-east-1,fn-a,rule-a"
         notification.messageDeduplicationId shouldBe "fn-a-rule-a-2023111422-boom"
         notification.messageGroupId shouldBe "Fault:acct-1,us-east-1,fn-a,rule-a"
+        json.parseToJsonElement(notification.message) shouldBe event
+    }
+
+    @Test
+    fun `a fault-cleared is notified as such, once per cleared fault`() {
+        // Arrange
+        val event = json.parseToJsonElement(
+            """
+            {"id":"e-2","detail-type":"fault-cleared","detail":{"type":"fault-cleared","id":"p-7.cleared-deposit",
+             "faultId":"p-7.timeout-deposit","timestamp":1700000000000,
+             "tags":{"account":"acct-1","region":"us-east-1","functionname":"fn-a","pipeline":"cleared-deposit"}}}
+            """.trimIndent()
+        )
+
+        // Act
+        val notification = FaultMonitorTransform.notificationOf(event)!!
+
+        // Assert
+        notification.subject shouldBe "Fault cleared: p-7.timeout-deposit"
+        notification.messageDeduplicationId shouldBe "cleared-p-7.timeout-deposit"
+        notification.messageGroupId shouldBe "Fault:acct-1,us-east-1,fn-a,cleared-deposit"
         json.parseToJsonElement(notification.message) shouldBe event
     }
 

@@ -8,7 +8,7 @@ import io.kopipes.core.faults.FaultEvent
 import io.kopipes.core.faults.FaultManager
 import io.kopipes.core.sinks.EventPublisherInMemory
 import java.nio.ByteBuffer
-import java.util.Date
+import java.util.*
 
 /** The running example: payment `p-7`, 100 USD from checking account `C-1` to card `K-2`. */
 val P7 = Payment(
@@ -34,8 +34,10 @@ class TestConfig : ControlServiceConfig() {
  * The control service in process: its listener and trigger, an in-memory events table with a stream, and an
  * in-memory bus. [hear] delivers events as the default channel would, then runs the table's stream through the
  * trigger until nothing is left, so a test sees everything the service published in response.
+ *
+ * With [echo], the `PAYMENT_EXPIRED` it publishes comes back to its listener, as the default channel would bring it.
  */
-class ControlService {
+class ControlService(private val echo: Boolean = true) {
     val bus = EventPublisherInMemory()
     val table = EventsTableSimulator()
     private val config = TestConfig()
@@ -47,6 +49,8 @@ class ControlService {
     private val listener = Listener { ListenerContainer(context, eventsMicrostore = table) }
     private val trigger = Trigger { TriggerContainer(context, eventsMicrostore = table, eventPublisher = bus, config = config) }
     private var sequence = 0
+
+    private var echoed = 0
 
     /** Delivers [events] on the default channel and lets the service react. */
     fun hear(vararg events: PaymentEvent): ControlService = apply {
@@ -76,6 +80,12 @@ class ControlService {
             val batch = table.drainStream() ?: break
             trigger.handleRequest(batch, TestContext())
         }
+        if (echo) {
+            val expired = bus.getUows().mapNotNull { it.event as? PaymentExpired }
+            val toEcho = expired.drop(echoed)
+            echoed = expired.size
+            if (toEcho.isNotEmpty()) hear(*toEcho.toTypedArray())
+        }
     }
 
     /** The events published so far. */
@@ -83,7 +93,14 @@ class ControlService {
 
     fun publishedTypes(): List<String> = published().map { it.eventType() }
 
+    /** The faults a rule threw, such as a conflict. */
     fun faults(): List<FaultEvent> = bus.faults()
 
-    fun clear() = bus.reset()
+    /** The timeout faults the service published itself, with their deterministic ids. */
+    fun timeoutFaults(): List<FaultEvent> = bus.getUows().mapNotNull { it.event as? FaultEvent }
+
+    fun clear() {
+        bus.reset()
+        echoed = 0
+    }
 }

@@ -208,7 +208,7 @@ class EventHubTest {
                 "Name" to "payments-event-hub-local-bus-s1-rule",
                 "EventPattern" to mapOf(
                     "source" to listOf(mapOf("anything-but" to listOf("external"))),
-                    "detail-type" to listOf(mapOf("anything-but" to listOf("fault"))),
+                    "detail-type" to listOf(mapOf("anything-but" to listOf("fault", "fault-cleared"))),
                 ),
                 "Targets" to listOf(
                     Match.objectLike(
@@ -283,7 +283,7 @@ class EventLakeTest {
             "AWS::Events::Rule",
             mapOf(
                 "EventBusName" to "payments-event-hub-local-bus",
-                "EventPattern" to mapOf("detail-type" to listOf(mapOf("anything-but" to listOf("fault")))),
+                "EventPattern" to mapOf("detail-type" to listOf(mapOf("anything-but" to listOf("fault", "fault-cleared")))),
             ),
         )
         template.hasResourceProperties(
@@ -314,7 +314,7 @@ class FaultMonitorTest {
         val template = stack.template()
         template.hasResourceProperties(
             "AWS::Events::Rule",
-            mapOf("EventPattern" to mapOf("detail-type" to listOf("fault"))),
+            mapOf("EventPattern" to mapOf("detail-type" to listOf("fault", "fault-cleared"))),
         )
         template.hasResourceProperties(
             "AWS::SNS::Topic",

@@ -1,12 +1,7 @@
 package io.kopipes.cdk
 
 import software.amazon.awscdk.Duration
-import software.amazon.awscdk.services.events.Archive
-import software.amazon.awscdk.services.events.EventBus
-import software.amazon.awscdk.services.events.EventPattern
-import software.amazon.awscdk.services.events.Match
-import software.amazon.awscdk.services.events.Rule
-import software.amazon.awscdk.services.events.RuleTargetInput
+import software.amazon.awscdk.services.events.*
 import software.amazon.awscdk.services.events.targets.CloudWatchLogGroup
 import software.amazon.awscdk.services.events.targets.KinesisStream
 import software.amazon.awscdk.services.kinesis.Stream
@@ -34,8 +29,8 @@ data class EventHubProps @JvmOverloads constructor(
  * hub first.
  *
  * Routing:
- * - **Default channel** ([Channels.DEFAULT]): internal events, except `fault`, partitioned by `partitionKey`, so a
- *   consumer sees one entity's events in order.
+ * - **Default channel** ([Channels.DEFAULT]): internal events, except faults ([FAULT_TYPES]: `fault` and
+ *   `fault-cleared`), partitioned by `partitionKey`, so a consumer sees one entity's events in order.
  * - **Faults** go to the [FaultMonitor], and the **event lake** gets everything but faults; each of those stacks
  *   owns its own rule on this bus.
  */
@@ -59,7 +54,7 @@ class EventHub @JvmOverloads constructor(stack: KopipesStack, id: String, props:
             .eventPattern(
                 EventPattern.builder()
                     .source(Match.anythingBut(EnvVars.EXTERNAL_SOURCE))
-                    .detailType(Match.anythingBut(FAULT))
+                    .detailType(Match.anythingBut(*FAULT_TYPES.toTypedArray()))
                     .build()
             )
             .targets(
@@ -76,14 +71,14 @@ class EventHub @JvmOverloads constructor(stack: KopipesStack, id: String, props:
             Archive.Builder.create(this, "Archive")
                 .archiveName("${stack.hub.busName}-archive")
                 .sourceEventBus(bus)
-                .eventPattern(EventPattern.builder().detailType(Match.anythingBut(FAULT)).build())
+                .eventPattern(EventPattern.builder().detailType(Match.anythingBut(*FAULT_TYPES.toTypedArray())).build())
                 .retention(retention)
                 .build()
         }
 
         if (props.logEvents) {
-            logTo("Events", "/aws/events/${stack.hub.busName}-events", Match.anythingBut(FAULT), props.logRetention)
-            logTo("Faults", "/aws/events/${stack.hub.busName}-faults", listOf(FAULT), props.logRetention)
+            logTo("Events", "/aws/events/${stack.hub.busName}-events", Match.anythingBut(*FAULT_TYPES.toTypedArray()), props.logRetention)
+            logTo("Faults", "/aws/events/${stack.hub.busName}-faults", FAULT_TYPES, props.logRetention)
         }
     }
 
@@ -102,5 +97,11 @@ class EventHub @JvmOverloads constructor(stack: KopipesStack, id: String, props:
     companion object {
         /** The detail type of the framework's fault events. */
         const val FAULT = "fault"
+
+        /** The detail type of events that clear a fault; they go where faults go. */
+        const val FAULT_CLEARED = "fault-cleared"
+
+        /** Faults and their clearing: the fault monitor's, kept off the default channel and out of the lake. */
+        val FAULT_TYPES: List<String> = listOf(FAULT, FAULT_CLEARED)
     }
 }

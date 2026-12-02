@@ -63,3 +63,9 @@ class FaultException : RuntimeException {
 }
 
 const val FAULT_EVENT_TYPE : String = "fault"
+
+/**
+ * The type of an event that tells the operator a fault no longer needs them, such as a timeout whose answer came
+ * late. It goes where faults go, and carries `faultId`, the id of the fault it clears.
+ */
+const val FAULT_CLEARED_EVENT_TYPE : String = "fault-cleared"

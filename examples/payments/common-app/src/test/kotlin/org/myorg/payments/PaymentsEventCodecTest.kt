@@ -34,6 +34,7 @@ class PaymentsEventCodecTest {
             PaymentCompleted(p7),
             PaymentFailed(p7, Reasons.CARD_DECLINED),
             PaymentExpired(p7, Steps.DEPOSIT),
+            FaultCleared(p7, faultId = "p-7.timeout-deposit"),
         )
 
         // Act

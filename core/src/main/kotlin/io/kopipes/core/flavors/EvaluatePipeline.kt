@@ -7,6 +7,7 @@ import io.kopipes.core.filters.filterEvents
 import io.kopipes.core.sinks.EventPublisher
 import io.kopipes.core.sinks.EventsMicrostore
 import io.kopipes.core.sinks.withQueryParams
+import io.kopipes.core.sinks.withSaveOptions
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.*
@@ -23,6 +24,12 @@ import kotlinx.coroutines.flow.*
  * - [onExpired]: the pipeline reacts only to deadlines, items a [CorrelatePipeline] saved with `expire` and a ttl,
  *   when the table's TTL deletes them. It evaluates the events correlated under the key without the suffix (the
  *   whole entity, not the deadline's side partition), and the emitted events are dated at the deadline.
+ * - [claim]: rules that share a claim name emit **at most one event per correlation key between them**, the first
+ *   one to claim it. Before publishing, each emitted event claims the item `pk = <correlation key>`,
+ *   `sk = claim.<name>` ([EventsMicrostore.claim]); only the holder publishes, and a repeat of the holder (same event
+ *   id) publishes again. The claim item keeps the event, so later queries of the key see it among the correlated
+ *   events. Use it with deterministic ids ([Builder.oneEventPerCorrelationKey]), for example for outcomes a process
+ *   must never take back.
  */
 class EvaluatePipeline(
     id: String,
@@ -42,12 +49,14 @@ class EvaluatePipeline(
     val emittedEventId: ((UnitOfWork) -> String)? = null,
     val onExpired: Boolean = false,
     val onCorrelated: Boolean = false,
+    val claim: String? = null,
 ) : Pipeline(id) {
 
     fun forEvents(uow: UnitOfWork): Boolean {
         if (isEvaluateEvent != null) return isEvaluateEvent.invoke(uow)
         val event = uow.event
         if (event is TableChangeEvent) {
+            if (event.getDiscriminator() == CLAIM) return false
             if (event.isExpired()) return onExpired && event.getDiscriminator() == "CORREL"
             if (onExpired) return false
             if (onCorrelated) return !event.isDeleted() && event.getDiscriminator() == "CORREL"
@@ -172,6 +181,32 @@ class EvaluatePipeline(
         return aggregatedTags
     }
 
+    /** The claim's save options for an emitted event; see [claim]. */
+    fun toClaim(uow: UnitOfWork): UnitOfWork {
+        val name = claim ?: return uow
+        val event = uow.event ?: return uow
+        val key = uow.correlationKey() ?: error("No correlation key to claim $name for in $id")
+        val eventId = event.id ?: error("An event claiming $name needs an id")
+        return uow.withSaveOptions(
+            EventsMicrostore.SaveOptions(
+                pk = key,
+                sk = "claim.$name",
+                discriminator = CLAIM,
+                timeStamp = event.timestamp,
+                expire = false,
+                data = eventId,
+                includeRaw = false,
+                suffix = "",
+                pipelineId = id,
+            )
+        )
+    }
+
+    fun Flow<UnitOfWork>.claimed(fm: FaultManager): Flow<UnitOfWork> {
+        if (claim == null) return this
+        return eventsMicrostore.claim(with(fm) { mapNotFaulty { uow -> toClaim(uow) } })
+    }
+
     fun Flow<UnitOfWork>.publish(): Flow<UnitOfWork> {
         return eventPublisher?.publish(this) ?: this
     }
@@ -191,6 +226,7 @@ class EvaluatePipeline(
                     faulty(uow) { toHigherOrderEvents(uow) }?.asFlow() ?: emptyFlow()
                 }
                 .buffer(bufferCapacity)
+                .claimed(fm)
                 .publish()
                 .onEach { uow -> printEndPipeline(uow) }
             return flow
@@ -200,6 +236,9 @@ class EvaluatePipeline(
     companion object {
         /** The meta key of an expired deadline's time, in epoch milliseconds. */
         const val EXPIRED_AT = "expiredAt"
+
+        /** The discriminator of claim items; see [claim]. */
+        const val CLAIM = "CLAIM"
 
         @JvmStatic
         fun builder() = Builder()
@@ -223,6 +262,7 @@ class EvaluatePipeline(
         private var onExpired: Boolean = false
         private var oneEventPerCorrelationKey: Boolean = false
         private var onCorrelated: Boolean = false
+        private var claim: String? = null
 
         fun eventPublisher(eventPublisher: EventPublisher?) = apply { this.eventPublisher = eventPublisher }
         fun eventsMicrostore(eventsMicrostore: EventsMicrostore) = apply { this.eventsMicrostore = eventsMicrostore }
@@ -250,6 +290,11 @@ class EvaluatePipeline(
         fun onCorrelated() = apply { this.onCorrelated = true }
         /** React only to expired deadlines; see [EvaluatePipeline]. */
         fun onExpired() = apply { this.onExpired = true }
+        /**
+         * Publish only if this pipeline's event holds the claim [name] for its correlation key: among the pipelines
+         * that claim the same name, the first to emit wins, for good. See [EvaluatePipeline].
+         */
+        fun claim(name: String) = apply { this.claim = name }
 
         override fun build(): EvaluatePipeline {
             val pipelineId = id ?: throw IllegalArgumentException("id is required")
@@ -272,6 +317,7 @@ class EvaluatePipeline(
                 emittedEventId = emittedEventId ?: idPerCorrelationKey,
                 onExpired = onExpired,
                 onCorrelated = onCorrelated,
+                claim = claim,
             )
         }
     }

@@ -97,14 +97,22 @@ default channel ─► listener ─► events table ─► (stream) ─► trigg
 - **One evaluate pipeline per rule.** [Rules.kt](payments-control-service/app/src/main/kotlin/org/myorg/payments/Rules.kt)
   has the spec's rules as plain functions; [TriggerContainer.kt](payments-control-service/app/src/main/kotlin/org/myorg/payments/TriggerContainer.kt)
   turns each into a pipeline: the event it fires on (`eventFilter`), what must hold (`expression`, over the payment's
-  correlated events: conflict is checked first), and what it emits (`emit`).
+  correlated events), and what it emits (`emit`).
 - **Deterministic ids.** `oneEventPerCorrelationKey()` gives an emitted event the id `<payment>.<rule>`
   (`p-7.start`, `p-7.next-step`...), so a rule that fires again, in a replay say, emits the same event, and every
   consumer drops the repeat. That's also why a payment never gets two outcomes from one rule.
+- **One outcome, never withdrawn.** `done`, `undone` and `nothing-to-undo` share the claim `outcome` (`claim(...)`):
+  the first to emit writes `p-7 / claim.outcome` with a conditional put and publishes; the others publish nothing for
+  the payment, ever. The claim item keeps the outcome, so the rules that follow see it among what's heard. While no
+  outcome is out, success wins: a card credited after a decline still completes the payment.
 - **Faults.** `conflict` and `refund-failed` emit nothing: their `emit` throws, and the framework turns the unit of
-  work, with the payment's events, into a `fault` for the fault monitor.
+  work, with the payment's events, into a `fault` for the fault monitor. A conflict doesn't stop the payment: its
+  fault tells the operator what to settle in core checking.
 - **Deadlines.** The event that starts a step also writes a deadline item with a TTL. When DynamoDB deletes it, the
-  step's `onExpired()` rule emits `PAYMENT_EXPIRED` if the step still has no answer.
+  step's `onExpired()` rules emit `PAYMENT_EXPIRED` and the step's timeout fault (`p-7.timeout-deposit`, published
+  as an event, so its id is deterministic) if the step still has no answer. The listener hears `PAYMENT_EXPIRED`
+  back; once a late answer and it are both heard, in either order, `cleared-<step>` emits `fault-cleared` naming the
+  fault, which the hub routes to the fault monitor.
   See [docs/Deadlines.md](../../docs/Deadlines.md). Locally they're two minutes; a day (core checking) or an hour
   (the card) otherwise.
 
@@ -128,7 +136,8 @@ gateways are the subsystem's edge with it: **act, then hear back**.
 - **Egress** ([CalledOnce.kt](payments-core-checking-egress-gateway/app/src/main/kotlin/org/myorg/payments/CalledOnce.kt)):
   an `ActionPipeline` per request type calls core checking and publishes nothing. Each request is **called once**:
   claimed in its own table before the call, so a redelivered event never calls twice. A call that timed out is never
-  retried blindly (a second call could debit twice): it becomes a fault, and the operator checks the ledger. A
+  retried blindly (a second call could debit twice), and publishes nothing: if it posted, the ledger says so; if
+  nothing answers by the step's deadline, the control service's timeout fault sends the operator to the ledger. A
   `CircuitBreaker` (state shared in DynamoDB) stops calls while core checking is down or closed; the listener runs
   with stream retry and `retryAttempts = -1`, so requests wait on the channel, in order, instead of being dropped.
 - **Ingress** ([Ledger.kt](payments-core-checking-ingress-gateway/app/src/main/kotlin/org/myorg/payments/Ledger.kt)):
@@ -193,7 +202,7 @@ The ingress gateway can't tell the difference. The answer depends only on the ac
 | `C-5` | Withdrawal posted, but the refund is rejected (account closed). Pair it with `K-3` |
 | `K-3` | Card credit declined: a `credit.failed` webhook. Starts the refund |
 | `K-4` | Card request refused outright (`4xx`): the egress gateway emits `DEPOSIT_FAILED` itself |
-| `K-7` | Card credited, but after the deposit's deadline: `PAYMENT_EXPIRED`, then a late `PAYMENT_COMPLETED` |
+| `K-7` | Card credited, but after the deposit's deadline: `PAYMENT_EXPIRED` and a timeout fault, then a late `PAYMENT_COMPLETED` and `fault-cleared` |
 | any other | Success |
 
 For the card processor, the simulator signs the webhook with the ingress gateway's secret and posts it to its real

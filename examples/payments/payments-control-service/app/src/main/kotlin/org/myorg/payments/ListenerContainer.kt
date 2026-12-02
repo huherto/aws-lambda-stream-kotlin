@@ -21,8 +21,12 @@ class ListenerContainer(
     companion object {
         const val COLLECT = "collect"
 
-        /** The events the payment process reacts to. Its own events (the entries and outcomes) aren't among them. */
+        /**
+         * The events the payment process reacts to. Of its own events, only `PAYMENT_EXPIRED` is among them: heard
+         * back, it meets a late answer, so the timeout fault can be cleared. The entries and outcomes aren't.
+         */
         val CONSUMED = setOf(
+            PaymentEvent.PAYMENT_EXPIRED,
             PaymentEvent.PAYMENT_SUBMITTED,
             PaymentEvent.FUNDS_WITHDRAWN, PaymentEvent.WITHDRAWAL_FAILED,
             PaymentEvent.FUNDS_DEPOSITED, PaymentEvent.DEPOSIT_FAILED,

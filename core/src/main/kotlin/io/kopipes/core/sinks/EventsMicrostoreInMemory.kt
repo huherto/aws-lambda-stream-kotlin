@@ -4,6 +4,7 @@ import io.kopipes.core.UnitOfWork
 import io.kopipes.core.faults.FaultManager
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.mapNotNull
 import java.util.concurrent.ConcurrentHashMap
 
 class EventsMicrostoreInMemory(
@@ -30,11 +31,26 @@ class EventsMicrostoreInMemory(
         }
     }
 
+    private val claims = ConcurrentHashMap<Pair<String, String>, String>()
+
+    override fun claim(flow: Flow<UnitOfWork>): Flow<UnitOfWork> {
+        return flow.mapNotNull { uow ->
+            val options = uow.saveOptions ?: return@mapNotNull uow
+            val claimant = options.data ?: error("A claim needs the claimant's id as its data")
+            when (claims.putIfAbsent(options.pk to options.sk, claimant)) {
+                null -> uow.also { store.computeIfAbsent(options.pk) { mutableListOf() }.add(it) }
+                claimant -> uow
+                else -> null
+            }
+        }
+    }
+
     fun getStored(): Map<String, List<UnitOfWork>> = store.toMap()
 
     fun saveUowMap(): Map<String, UnitOfWork> = getStored().mapValues { it.value.last() }
 
     fun clear() {
         store.clear()
+        claims.clear()
     }
 }

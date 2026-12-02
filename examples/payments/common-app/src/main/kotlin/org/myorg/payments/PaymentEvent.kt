@@ -1,9 +1,6 @@
 package org.myorg.payments
 
-import io.kopipes.core.EnvelopeEncryptionMetadata
-import io.kopipes.core.Event
-import io.kopipes.core.EventReference
-import io.kopipes.core.RawRecord
+import io.kopipes.core.*
 import kotlinx.serialization.InternalSerializationApi
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
@@ -41,6 +38,7 @@ sealed class PaymentEvent : Event {
         const val PAYMENT_COMPLETED = "PAYMENT_COMPLETED"
         const val PAYMENT_FAILED = "PAYMENT_FAILED"
         const val PAYMENT_EXPIRED = "PAYMENT_EXPIRED"
+        const val FAULT_CLEARED = FAULT_CLEARED_EVENT_TYPE
     }
 }
 
@@ -231,7 +229,10 @@ data class PaymentCompleted(
     ): Event = copy(id = id, timestamp = timestamp, partitionKey = partitionKey, tags = tags, raw = raw, eem = eem, triggers = triggers)
 }
 
-/** Outcome: failed, and any money taken is back. `reason` is copied from the abort that caused it. */
+/**
+ * Outcome: failed, and any money taken is back (except a withdrawal posted after it, which the operator returns:
+ * L1 D7). `reason` is copied from the abort that caused it.
+ */
 @Serializable
 @SerialName(PaymentEvent.PAYMENT_FAILED)
 data class PaymentFailed(
@@ -257,6 +258,26 @@ data class PaymentFailed(
 data class PaymentExpired(
     override val payment: Payment,
     val step: String,
+    override val id: String? = null, override val timestamp: Long? = null, override val partitionKey: String? = null,
+    override val tags: Map<String, String>? = null, override val raw: RawRecord? = null,
+    override val eem: EnvelopeEncryptionMetadata? = null, override val triggers: List<EventReference>? = null,
+) : PaymentEvent() {
+    override fun toString() = super.toString()
+    override fun copyEvent(
+        id: String?, timestamp: Long?, partitionKey: String?, tags: Map<String, String>?,
+        raw: RawRecord?, eem: EnvelopeEncryptionMetadata?, triggers: List<EventReference>?,
+    ): Event = copy(id = id, timestamp = timestamp, partitionKey = partitionKey, tags = tags, raw = raw, eem = eem, triggers = triggers)
+}
+
+/**
+ * A step's timeout fault no longer needs the operator: its answer came late (L1 D11). Goes where faults go, to the
+ * fault monitor; `faultId` is the cleared fault's id. Produced by the control service.
+ */
+@Serializable
+@SerialName(PaymentEvent.FAULT_CLEARED)
+data class FaultCleared(
+    override val payment: Payment,
+    val faultId: String,
     override val id: String? = null, override val timestamp: Long? = null, override val partitionKey: String? = null,
     override val tags: Map<String, String>? = null, override val raw: RawRecord? = null,
     override val eem: EnvelopeEncryptionMetadata? = null, override val triggers: List<EventReference>? = null,

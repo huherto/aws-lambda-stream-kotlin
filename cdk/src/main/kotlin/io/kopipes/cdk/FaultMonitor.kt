@@ -6,12 +6,7 @@ import software.amazon.awscdk.Size
 import software.amazon.awscdk.services.events.EventPattern
 import software.amazon.awscdk.services.events.Rule
 import software.amazon.awscdk.services.events.targets.FirehoseDeliveryStream
-import software.amazon.awscdk.services.kinesisfirehose.Compression
-import software.amazon.awscdk.services.kinesisfirehose.DeliveryStream
-import software.amazon.awscdk.services.kinesisfirehose.EnableLogging
-import software.amazon.awscdk.services.kinesisfirehose.LambdaFunctionProcessor
-import software.amazon.awscdk.services.kinesisfirehose.S3Bucket
-import software.amazon.awscdk.services.kinesisfirehose.S3BucketProps
+import software.amazon.awscdk.services.kinesisfirehose.*
 import software.amazon.awscdk.services.lambda.Code
 import software.amazon.awscdk.services.logs.LogGroup
 import software.amazon.awscdk.services.logs.RetentionDays
@@ -38,7 +33,8 @@ data class FaultMonitorProps @JvmOverloads constructor(
 
 /**
  * The fault monitor: every `fault` on the subsystem's bus goes through Firehose to S3, where the resubmit tool finds
- * it (see docs/FaultResubmission.md). On the way, a transform function notifies a FIFO topic; its deduplication id
+ * it (see docs/FaultResubmission.md), and so does every `fault-cleared`, which tells the operator a fault no longer
+ * needs them. On the way, a transform function notifies a FIFO topic; its deduplication id
  * holds back repeats of the same fault within the hour, so an outage doesn't flood the operator.
  */
 class FaultMonitor(stack: KopipesStack, id: String, props: FaultMonitorProps) : Construct(stack, id) {
@@ -119,7 +115,7 @@ class FaultMonitor(stack: KopipesStack, id: String, props: FaultMonitorProps) : 
         Rule.Builder.create(this, "Rule")
             .ruleName(stack.name("faults-rule"))
             .eventBus(stack.importBus())
-            .eventPattern(EventPattern.builder().detailType(listOf(EventHub.FAULT)).build())
+            .eventPattern(EventPattern.builder().detailType(EventHub.FAULT_TYPES).build())
             .targets(listOf(FirehoseDeliveryStream.Builder.create(deliveryStream).build()))
             .build()
     }

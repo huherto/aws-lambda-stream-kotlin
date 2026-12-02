@@ -325,7 +325,7 @@ Each rule depends only on what has been heard for the payment and on **whether i
 | Undone | `FUNDS_REFUNDED`, not `FUNDS_DEPOSITED`, and no outcome out | `PAYMENT_FAILED` (the deposit's `reason`) |
 | Refund failed | `REFUND_FAILED`, not `FUNDS_REFUNDED`, not `FUNDS_DEPOSITED`, and no outcome out | `fault`, and **no outcome yet**: the money is still owed. The operator posts the refund **in core checking** with the payment's reference (S14); the ledger change comes in as `FUNDS_REFUNDED`, and *Undone* fires |
 | Conflict | The exit **and** the abort of the withdrawal, or of the deposit | `fault`, saying what the operator must settle in core checking (below). The other rules keep running |
-| Expired | A step's entry, and by its deadline neither its exit nor its abort | `PAYMENT_EXPIRED` with that `step`, and that step's timeout `fault` |
+| Expired | A step's entry, by its deadline neither its exit nor its abort, and no outcome out (a refund left behind by a completed payment doesn't expire) | `PAYMENT_EXPIRED` with that `step`, and that step's timeout `fault` |
 | Cleared | A step's exit or abort, after its *Expired* fired | `fault-cleared` naming that step's timeout fault ([L1 D11](PaymentsSystemSpecs.md#7-decisions)); the answer is then handled as usual |
 
 **Decision table** (Ch. 8 › [Decision tables](Chapter_08_Reacting_to_Events_with_More_Events.md#decision-tables)): what each step's answers lead to. Each cell is a test case.

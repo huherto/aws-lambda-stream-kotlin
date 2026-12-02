@@ -80,6 +80,11 @@ EvaluatePipeline.builder()
 - `oneEventPerCorrelationKey()` or `emittedEventId { ... }` give emitted events deterministic ids, so a replay or a
   redelivery emits the same event and consumers drop the repeat.
 - `onCorrelated()` reacts only to correlation items; `onExpired()` only to deadlines.
+- `claim("outcome")`: rules that share a claim name emit **at most one event per key between them**. Before
+  publishing, the emitted event claims `pk = <key>, sk = claim.outcome` with a conditional put
+  (`EventsMicrostore.claim`); only the holder publishes, and the holder firing again (same id) publishes again. The
+  claim item keeps the event, so later rules see it among `uow.correlated`. Use it for decisions a process must never
+  take back, such as a payment's outcome.
 
 ## Materialize
 

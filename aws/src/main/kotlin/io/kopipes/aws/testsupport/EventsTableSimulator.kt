@@ -11,7 +11,21 @@ import io.kopipes.core.sinks.queryParams
 import io.kopipes.core.sinks.saveOptions
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.mapNotNull
 import java.util.Date
+import kotlin.collections.ArrayDeque
+import kotlin.collections.LinkedHashMap
+import kotlin.collections.List
+import kotlin.collections.Map
+import kotlin.collections.buildMap
+import kotlin.collections.filter
+import kotlin.collections.forEach
+import kotlin.collections.getValue
+import kotlin.collections.map
+import kotlin.collections.mapNotNull
+import kotlin.collections.mapOf
+import kotlin.collections.plusAssign
+import kotlin.collections.toList
 import com.amazonaws.services.lambda.runtime.events.models.dynamodb.AttributeValue as EventAV
 
 /**
@@ -52,6 +66,18 @@ class EventsTableSimulator(private val region: String = "us-east-1") : EventsMic
     override fun save(flow: Flow<UnitOfWork>): Flow<UnitOfWork> = flow.map { uow ->
         val options = uow.saveOptions ?: return@map uow
         put(itemOf(options, uow.event))
+        uow
+    }
+
+    /** Like the table's conditional put: written only if absent or held by the same `data`; others are dropped. */
+    override fun claim(flow: Flow<UnitOfWork>): Flow<UnitOfWork> = flow.mapNotNull { uow ->
+        val options = uow.saveOptions ?: return@mapNotNull uow
+        val claimant = options.data ?: error("A claim needs the claimant's id as its data")
+        synchronized(this) {
+            val holder = items[options.pk to options.sk]?.attributes?.get("data")?.s
+            if (holder != null && holder != claimant) return@mapNotNull null
+            put(itemOf(options, uow.event))
+        }
         uow
     }
 

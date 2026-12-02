@@ -3,31 +3,31 @@ package org.myorg.payments
 import io.kopipes.core.JsonRaw
 import io.kotest.matchers.collections.shouldContainExactly
 import io.kotest.matchers.shouldBe
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
 import io.kotest.matchers.string.shouldContain
 import io.kotest.matchers.string.shouldEndWith
 import io.kotest.matchers.types.shouldBeInstanceOf
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import org.junit.jupiter.api.Test
+import org.myorg.payments.LocalPayments.WEBHOOK_FUNCTION
 import org.myorg.payments.LocalPayments.api
 import org.myorg.payments.LocalPayments.awaitEvent
-import org.myorg.payments.LocalPayments.cardSettled
 import org.myorg.payments.LocalPayments.awaitFault
 import org.myorg.payments.LocalPayments.awaitNotification
-import org.myorg.payments.LocalPayments.notifications
 import org.myorg.payments.LocalPayments.awaitStatus
+import org.myorg.payments.LocalPayments.awaitStoredFaults
+import org.myorg.payments.LocalPayments.cardSettled
 import org.myorg.payments.LocalPayments.channel
 import org.myorg.payments.LocalPayments.deadlinePasses
 import org.myorg.payments.LocalPayments.ledgerRows
+import org.myorg.payments.LocalPayments.notifications
 import org.myorg.payments.LocalPayments.paymentBody
 import org.myorg.payments.LocalPayments.poll
 import org.myorg.payments.LocalPayments.publish
-import org.myorg.payments.LocalPayments.submit
-import org.myorg.payments.LocalPayments.WEBHOOK_FUNCTION
-import org.myorg.payments.LocalPayments.awaitStoredFaults
 import org.myorg.payments.LocalPayments.resubmitFaults
+import org.myorg.payments.LocalPayments.submit
 import org.myorg.payments.LocalPayments.webhook
 import org.myorg.payments.PaymentEvent.Companion.DEPOSIT_FAILED
 import org.myorg.payments.PaymentEvent.Companion.DEPOSIT_REQUESTED
@@ -184,7 +184,7 @@ class PaymentsITest {
     }
 
     @Test
-    fun `a withdrawal both done and failed - a conflict, a fault, and no outcome`(): Unit = runBlocking {
+    fun `a withdrawal both done and failed - a conflict, a fault, and the payment goes on`(): Unit = runBlocking {
         // Arrange: a late card, so nothing else happens to the payment for a while
         val id = submitted("conflict", to = Simulation.LATE_CARD)
         val payment = awaitEvent(id, DEPOSIT_REQUESTED).payment
@@ -195,13 +195,38 @@ class PaymentsITest {
             "payments-core-checking-ingress-gateway",
         )
 
-        // Assert
-        awaitFault("Conflict on payment $id")
+        // Assert: success wins (L1 D9), so no PAYMENT_FAILED; the card's answer will complete it
+        awaitFault("Conflict on payment $id: the withdrawal answered both ways")
         channel(id).none { it.eventType() == PAYMENT_FAILED } shouldBe true
     }
 
     @Test
-    fun `a card credited after its deadline - PAYMENT_EXPIRED, DELAYED, then a late PAYMENT_COMPLETED`(): Unit = runBlocking {
+    fun `a card credited after a decline, before the refund posts - success wins, the payment completes`(): Unit = runBlocking {
+        // Arrange: a late card, so the test plays the processor's answers
+        val id = submitted("declined-then-credited", to = Simulation.LATE_CARD)
+        val payment = awaitEvent(id, DEPOSIT_REQUESTED).payment
+        publish(
+            DepositFailed(payment, Reasons.CARD_DECLINED, id = "$id.declined", timestamp = System.currentTimeMillis()),
+            "payments-card-processor-ingress-gateway",
+        )
+        awaitEvent(id, REFUND_REQUESTED)
+
+        // Act
+        publish(
+            FundsDeposited(payment, id = "$id.credited", timestamp = System.currentTimeMillis()),
+            "payments-card-processor-ingress-gateway",
+        )
+
+        // Assert: completed, never failed, even once the refund posts; the operator is told to reverse it
+        awaitEvent(id, PAYMENT_COMPLETED)
+        awaitFault("Conflict on payment $id: the deposit answered both ways")
+        awaitEvent(id, FUNDS_REFUNDED)
+        awaitStatus(id, "COMPLETED")
+        channel(id).none { it.eventType() == PAYMENT_FAILED } shouldBe true
+    }
+
+    @Test
+    fun `a card credited after its deadline - PAYMENT_EXPIRED and a timeout fault, then PAYMENT_COMPLETED and fault-cleared`(): Unit = runBlocking {
         // Arrange
         val id = submitted("late", to = Simulation.LATE_CARD)
         val payment = awaitEvent(id, DEPOSIT_REQUESTED).payment
@@ -211,11 +236,13 @@ class PaymentsITest {
         deadlinePasses(id, Steps.DEPOSIT)
         awaitEvent(id, PAYMENT_EXPIRED).shouldBeInstanceOf<PaymentExpired>().step shouldBe Steps.DEPOSIT
         awaitStatus(id, "DELAYED")
+        awaitFault("Payment $id timed out on the deposit")
         poll(1.minutes, "the webhook to be taken") { cardSettled(payment).takeIf { it.statusCode == 200 } } // 503 until the deposit is known
 
         // Assert
         awaitEvent(id, PAYMENT_COMPLETED)
         awaitStatus(id, "COMPLETED")
+        awaitFault("$id.cleared-deposit") shouldContain "\"faultId\": \"$id.timeout-deposit\""
     }
 
     @Test

@@ -8,25 +8,16 @@ import com.amazonaws.services.lambda.runtime.Context
 import com.amazonaws.services.lambda.runtime.RequestHandler
 import com.amazonaws.services.lambda.runtime.events.KinesisFirehoseEvent
 import io.kopipes.aws.AwsEnvironmentConfig
+import io.kopipes.core.FAULT_CLEARED_EVENT_TYPE
 import kotlinx.coroutines.runBlocking
 import kotlinx.datetime.Instant
 import kotlinx.datetime.TimeZone
 import kotlinx.datetime.toLocalDateTime
 import kotlinx.serialization.Serializable
-import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonArray
-import kotlinx.serialization.json.JsonElement
-import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.buildJsonArray
-import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.jsonPrimitive
-import kotlinx.serialization.json.longOrNull
+import kotlinx.serialization.json.*
 import mu.KotlinLogging
 import java.io.ByteArrayInputStream
-import java.util.Base64
-import java.util.UUID
+import java.util.*
 import java.util.zip.GZIPInputStream
 
 /** A notification to the operator about a fault. Faults with the same [messageDeduplicationId] are sent once. */
@@ -86,6 +77,9 @@ data class FirehoseTransformRecord(val recordId: String, val result: String, val
  *   replay it, and ends it with a newline, one fault per line;
  * - it notifies the operator. Repeats of the same fault (same function, pipeline and message) within an hour share a
  *   deduplication id, so the FIFO topic sends them once and an outage doesn't flood the operator.
+ *
+ * A `fault-cleared` event ([FAULT_CLEARED_EVENT_TYPE]) is stored the same way, and notified as such, naming the fault
+ * it clears (`faultId`), so the operator doesn't act on that fault. The resubmit tool skips it: it holds no records.
  *
  * A record it can't read is returned as `ProcessingFailed`, which Firehose stores under its error prefix.
  */
@@ -168,7 +162,7 @@ class FaultMonitorTransform(
         private fun fifoSafe(value: String): String =
             value.replace(Regex("""[^A-Za-z0-9!"#$%&'()*+,\-./:;<=>?@\[\\\]^_`{|}~]"""), "-")
 
-        /** The notification for a fault event, or `null` if it has no `detail` object. */
+        /** The notification for a fault event (or a `fault-cleared`), or `null` if it has no `detail` object. */
         internal fun notificationOf(event: JsonElement): FaultNotification? {
             val detail = (event as? JsonObject)?.get("detail") as? JsonObject ?: return null
             val tags = detail["tags"] as? JsonObject ?: JsonObject(emptyMap())
@@ -185,6 +179,15 @@ class FaultMonitorTransform(
             val errorMessage = err.string("message") ?: ""
 
             val fault = prettyJson.encodeToString(JsonElement.serializer(), event)
+            if (detail.string("type") == FAULT_CLEARED_EVENT_TYPE) {
+                val faultId = detail.string("faultId") ?: "unknown"
+                return FaultNotification(
+                    subject = "Fault cleared: $faultId".take(100),
+                    messageDeduplicationId = fifoSafe("cleared-$faultId").take(128),
+                    messageGroupId = fifoSafe("Fault:$account,$region,$functionName,$pipeline").take(100),
+                    message = fault.take(MAX_MESSAGE),
+                )
+            }
             return FaultNotification(
                 subject = "Fault: $account,$region,$functionName,$pipeline".take(100),
                 messageDeduplicationId = fifoSafe("$functionName-$pipeline-$hour-$errorMessage").take(128),

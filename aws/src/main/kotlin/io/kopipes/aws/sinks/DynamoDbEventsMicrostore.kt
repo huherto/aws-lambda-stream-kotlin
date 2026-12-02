@@ -1,10 +1,7 @@
 package io.kopipes.aws.sinks
 
 import aws.sdk.kotlin.services.dynamodb.DynamoDbClient
-import aws.sdk.kotlin.services.dynamodb.model.AttributeValue
-import aws.sdk.kotlin.services.dynamodb.model.PutItemRequest
-import aws.sdk.kotlin.services.dynamodb.model.QueryRequest
-import aws.sdk.kotlin.services.dynamodb.model.QueryResponse
+import aws.sdk.kotlin.services.dynamodb.model.*
 import io.kopipes.aws.AwsKopipesContext
 import io.kopipes.aws.connectors.DynamoDbClientFactory
 import io.kopipes.aws.extensions.*
@@ -146,6 +143,29 @@ open class DynamoDbEventsMicrostore @JvmOverloads constructor(
                 val prepared = putRequest(item)
                 prepared.withStepMetrics("save", stepMetrics) { uowWithMetrics ->
                     putDynamoDb(uowWithMetrics)
+                }
+            }
+        }
+
+    /** The put for a claim: only if the item is absent, or already claimed by the same `data`. */
+    internal fun claimRequest(uow: UnitOfWork): UnitOfWork {
+        val claimant = uow.saveOptions?.data ?: error("A claim needs the claimant's id as its data")
+        val put = putRequest(uow).putRequest ?: return uow
+        return uow.withPutRequest(put.copy {
+            conditionExpression = "attribute_not_exists(#pk) OR #data = :data"
+            expressionAttributeNames = mapOf("#pk" to "pk", "#data" to "data")
+            expressionAttributeValues = mapOf(":data" to AttributeValue.S(claimant))
+        })
+    }
+
+    override fun claim(flow: Flow<UnitOfWork>): Flow<UnitOfWork> =
+        flow.mapParallel(parallel) { uow ->
+            faultManager.faulty(uow) { item ->
+                try {
+                    claimRequest(item).withStepMetrics("claim", stepMetrics) { putDynamoDb(it) }
+                } catch (e: ConditionalCheckFailedException) {
+                    logger.info { "Claim ${item.saveOptions?.pk}/${item.saveOptions?.sk} is held by another: dropped" }
+                    null
                 }
             }
         }

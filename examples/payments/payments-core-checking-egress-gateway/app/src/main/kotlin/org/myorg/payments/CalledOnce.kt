@@ -1,22 +1,12 @@
 package org.myorg.payments
 
 import aws.sdk.kotlin.services.dynamodb.DynamoDbClient
-import aws.sdk.kotlin.services.dynamodb.model.AttributeValue
-import aws.sdk.kotlin.services.dynamodb.model.ConditionalCheckFailedException
-import aws.sdk.kotlin.services.dynamodb.model.DeleteItemRequest
-import aws.sdk.kotlin.services.dynamodb.model.PutItemRequest
-import aws.sdk.kotlin.services.dynamodb.model.UpdateItemRequest
+import aws.sdk.kotlin.services.dynamodb.model.*
 import io.kopipes.core.resilience.CircuitBreaker
 import mu.KotlinLogging
 
 /** Core checking is down or closed: requests wait. Retryable, so the stream holds them, in order, until it's back. */
 class CoreCheckingUnavailable(message: String) : RuntimeException(message)
-
-/**
- * The call's outcome is unknown: did core checking post it? It is never called again for this request; the fault
- * tells the operator to check the ledger for the reference and, if nothing was posted, post it there by hand.
- */
-class CallInDoubt(message: String, cause: Throwable) : RuntimeException(message, cause)
 
 /** One claim per request: `<payment>#PMT` or `<payment>#RFND`. */
 interface Claims {
@@ -26,8 +16,12 @@ interface Claims {
     suspend fun release(key: String)
 }
 
-/** What became of a request. */
-enum class Outcome { SENT, ALREADY_CALLED }
+/**
+ * What became of a request. [IN_DOUBT]: the call's outcome is unknown (did core checking post it?). It is never called
+ * again, and nothing is published: if it posted, the ledger change comes in as usual; if nothing answers by the
+ * step's deadline, the control service's timeout fault sends the operator to the ledger, and a late answer clears it.
+ */
+enum class Outcome { SENT, ALREADY_CALLED, IN_DOUBT }
 
 /**
  * "Called once" for a system without idempotency keys. Exactly once can't be guaranteed against such a system, so the
@@ -37,8 +31,9 @@ enum class Outcome { SENT, ALREADY_CALLED }
  * 2. Claim the request before calling. A request already claimed is never called again, whether it was sent or its
  *    outcome is unknown: a redelivered event changes nothing.
  * 3. A call that certainly never left ([CallNotSent]) releases the claim and waits, so the next delivery calls.
- * 4. A call whose outcome is unknown (a timeout) keeps the claim and becomes a fault ([CallInDoubt]) for the operator.
- * 5. A call core checking refused ([CallRefused]) keeps the claim and becomes a fault too.
+ * 4. A call whose outcome is unknown (a timeout) keeps the claim and publishes nothing ([Outcome.IN_DOUBT]): the
+ *    step's deadline covers it. A fault of its own would never be cleared if the call did post (L1 D11).
+ * 5. A call core checking refused ([CallRefused]) keeps the claim and becomes a fault.
  */
 class CalledOnce(
     private val coreChecking: CoreChecking,
@@ -70,11 +65,8 @@ class CalledOnce(
             throw e
         } catch (e: Exception) {
             breaker.failed()
-            throw CallInDoubt(
-                "$key: the call failed and its outcome is unknown (${e.message}). Check core checking's ledger for " +
-                    "reference ${payment.id}; if nothing was posted, post it there.",
-                e,
-            )
+            logger.warn(e) { "$key: the call failed and its outcome is unknown; never calling again. The step's deadline covers it" }
+            return Outcome.IN_DOUBT
         }
         breaker.succeeded()
         claims.markSent(key)

@@ -111,6 +111,54 @@ class DynamoDbEventsMicrostoreTest {
         item["event"].shouldBeTypeOf<AttributeValue.S>().value shouldBe eventEncoded
     }
 
+    private fun claimUow(claimant: String) = UnitOfWork(event = JsonEvent("""{"id":"$claimant","type":"DONE"}"""))
+        .withSaveOptions(
+            EventsMicrostore.SaveOptions(
+                pk = "p-7", sk = "claim.outcome", discriminator = "CLAIM", timeStamp = 1L,
+                expire = false, data = claimant, includeRaw = false, suffix = "",
+            )
+        )
+
+    @Test
+    fun `claimRequest puts only if the item is absent or held by the same claimant`() {
+        // Arrange
+        val uow = claimUow("p-7.done")
+
+        // Act
+        val request = eventMicrostore.claimRequest(uow).putRequest.shouldNotBeNull()
+
+        // Assert
+        request.conditionExpression shouldBe "attribute_not_exists(#pk) OR #data = :data"
+        request.expressionAttributeNames shouldBe mapOf("#pk" to "pk", "#data" to "data")
+        request.expressionAttributeValues shouldBe mapOf(":data" to AttributeValue.S("p-7.done"))
+        request.item!!["sk"] shouldBe AttributeValue.S("claim.outcome")
+    }
+
+    @Test
+    fun `claim drops the unit of work when another holds the claim`() = runTest {
+        // Arrange
+        coEvery { dynamoDbClient.putItem(any()) } throws
+            aws.sdk.kotlin.services.dynamodb.model.ConditionalCheckFailedException { message = "held" }
+
+        // Act
+        val results = eventMicrostore.claim(flowOf(claimUow("p-7.undone"))).toList()
+
+        // Assert
+        results shouldHaveSize 0
+    }
+
+    @Test
+    fun `claim emits the unit of work when it holds the claim`() = runTest {
+        // Arrange
+        coEvery { dynamoDbClient.putItem(any()) } returns PutItemResponse { }
+
+        // Act
+        val results = eventMicrostore.claim(flowOf(claimUow("p-7.done"))).toList()
+
+        // Assert
+        results.single().event!!.id shouldBe "p-7.done"
+    }
+
     @Test
     fun `toQueryRequest should set queryRequest with consistentRead when correlation is true and pk is provided`() {
         // Arrange
