@@ -183,7 +183,7 @@ private fun kinesisEventOf(vararg events: OrderPlacedEvent) = KinesisEvent().app
 
 ## Examples
 
-* [Payments](../examples/payments/README.md): the most complete example. A whole subsystem (control service, BFF,
+* [Payments](../examples/payments-orchestrator/README.md): the most complete example. A whole subsystem (control service, BFF,
   four gateways, hub, lake, fault monitor) with deadlines, a circuit breaker and a rate limiter, runnable on
   LocalStack.
 * [Serialized Unit Tracking (SUT)](../examples/sut): a smaller Kotlin system, plus a regional health check.

@@ -57,6 +57,6 @@ Start with [How kopipes works](Concepts.md), then follow the path for your role.
 
 | Example | Shows |
 |---|---|
-| [Payments](../examples/payments/README.md) | A complete subsystem in Kotlin. Start here |
+| [Payments Orchestrator](../examples/payments-orchestrator/README.md) | A complete subsystem in Kotlin. Start here |
 | [SUT](../examples/sut) | A smaller Kotlin system, and the regional health check |
 | [URL Shortener](../examples/urlshortener) | The framework and CDK constructs from Java |

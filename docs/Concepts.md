@@ -55,7 +55,7 @@ each shape maps to a few flavors:
 | Ingress gateway | Outside system (webhook, CDC, file) → internal events | `TranslatePipeline` |
 | Egress gateway | Internal events → calls to an outside system | `ActionPipeline` |
 
-The [payments example](../examples/payments/README.md) builds one of each.
+The [payments orchestrator_example](../examples/payments-orchestrator/README.md) builds one of each.
 
 ## Why it's built this way
 

@@ -45,7 +45,7 @@ honours the pair can do the work, so a step's implementer can be replaced withou
 not a fault. The control service knows which steps already succeeded and emits events that compensate exactly those
 (`REFUND_REQUESTED`). Compensations are new facts, not rollbacks.
 
-The [payments control service](../examples/payments/README.md) is a complete example: entry and exit events per step,
+The [payments control service](../examples/payments-orchestrator/README.md) is a complete example: entry and exit events per step,
 a deadline per step, and a refund when the deposit fails.
 
 ## Backends for Frontends (BFFs)
@@ -136,5 +136,5 @@ crosses every service the region uses (Ch. 9). See [Regional Health Check](Regio
 
 ## Example Implementation
 
-- [Payments](../examples/payments/README.md): every pattern on this page in one subsystem.
+- [Payments Orchestrator](../examples/payments-orchestrator/README.md): every pattern on this page in one subsystem.
 - [SUT example architecture](../examples/sut/architecture.md): a smaller system with the regional health check.

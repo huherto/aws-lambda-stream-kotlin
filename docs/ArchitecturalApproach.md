@@ -96,4 +96,4 @@ produces) and a clear scope.
 
 - [The book's patterns in kopipes](BookPatterns.md): every pattern, mapped to the framework
 - [SUT example architecture](../examples/sut/architecture.md)
-- [Payments example](../examples/payments/README.md), with system and service specs
+- [Payments Orchestrator_example](../examples/payments-orchestrator/README.md), with system and service specs

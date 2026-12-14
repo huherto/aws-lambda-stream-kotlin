@@ -21,7 +21,7 @@ wants with `eventFilter(...)` (by class, type name, regex or content; see `Event
 | [`TranslatePipeline`](#translate) | `core` | An outside system's record | Turns it into internal events | Events on the bus | An ingress gateway |
 | [`ActionPipeline`](#action) | `core` | Events from a channel | Calls an outside system | Nothing, or events for outright refusals | An egress gateway |
 
-The [payments example](../examples/payments/README.md) uses every one of them except `UpdatePipeline` and
+The [payments example](../examples/payments-orchestrator/README.md) uses every one of them except `UpdatePipeline` and
 `MaterializeS3Pipeline`.
 
 ## Collect

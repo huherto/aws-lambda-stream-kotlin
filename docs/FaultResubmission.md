@@ -120,7 +120,7 @@ Gateway, keeps the request body as a `JsonRaw` record, and its fault snapshots i
 are fixed, so a caller can't forge one). Resubmitted records skip the request's checks, such as a signature: they
 passed them when they first arrived, and only someone allowed to invoke the function can send them. If one can't be
 handled, the invocation should fail, so the tool retries it or reports it. See the card processor's webhook in
-`examples/payments`.
+`examples/payments-orchestrator`.
 
 ## Operational Guidelines
 

@@ -48,8 +48,8 @@ pattern maps to a few [pipeline flavors](Pipelines.md):
 | Fault monitor | Stores faults for resubmission | `FaultMonitor` construct |
 | Regional health check | One health signal per region | [Regional Health Check](RegionalHealthCheck.md) |
 
-The [payments example](../examples/payments/README.md) builds a whole subsystem this way, with written
-[system](../examples/payments/PaymentsSystemSpecs.md) and [service](../examples/payments/PaymentsServiceSpecs.md)
+The [payments orchestrator_example](../examples/payments-orchestrator/README.md) builds a whole subsystem this way, with written
+[system](../examples/payments-orchestrator/PaymentsSystemSpecs.md) and [service](../examples/payments-orchestrator/PaymentsServiceSpecs.md)
 specs you can use as templates.
 
 ## Trade-offs

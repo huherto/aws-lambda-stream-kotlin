@@ -172,7 +172,7 @@ pipelines, build the container with an `EventPublisherInMemory` in its context a
 ## Examples
 
 The [URL Shortener](../examples/urlshortener) example demonstrates how to use the framework in a Java-based project,
-CDK stacks included. For a larger system, read the [Payments](../examples/payments/README.md) example: it is Kotlin,
+CDK stacks included. For a larger system, read the [Payments](../examples/payments-orchestrator/README.md) example: it is Kotlin,
 but the wiring translates one to one.
 
 ---

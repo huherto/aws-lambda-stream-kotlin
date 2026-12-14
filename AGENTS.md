@@ -37,11 +37,11 @@ This project provides Kotlin utilities and pipeline abstractions for AWS Lambda 
 
 ## Running integration tests
 Always start from a clean LocalStack: a long-running one can hang mid-run and fail tests for no code reason.
-`examples/sut` and `examples/payments` share the `localstack-main` container, so test one system at a time,
+`examples/sut` and `examples/payments-orchestrator` share the `localstack-main` container, so test one system at a time,
 restarting LocalStack in between.
 
 ```bash
-cd examples/sut   # or examples/payments
+cd examples/sut   # or examples/payments-orchestrator
 docker compose down
 docker compose up -d
 # deploy all stacks

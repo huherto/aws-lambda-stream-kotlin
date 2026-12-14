@@ -130,7 +130,7 @@ files they must merge.
 
 | You are... | Read |
 |---|---|
-| Evaluating it | [How kopipes works](docs/Concepts.md), [Features](docs/Features.md), the [Payments example](examples/payments/README.md) |
+| Evaluating it | [How kopipes works](docs/Concepts.md), [Features](docs/Features.md), the [Payments Orchestrator_example](examples/payments-orchestrator/README.md) |
 | An architect | [Software Architects Guide](docs/SoftwareArchitects.md): benefits, patterns, trade-offs |
 | A Kotlin developer | [Kotlin Developers Guide](docs/KotlinDevelopers.md), then [Pipelines](docs/Pipelines.md) and [Wiring](docs/Wiring.md) |
 | A Java developer | [Java Developers Guide](docs/JavaDevelopers.md), then [Pipelines](docs/Pipelines.md) and [Wiring](docs/Wiring.md) |
@@ -140,7 +140,7 @@ files they must merge.
 
 ## Examples
 
-- **[Payments](examples/payments/README.md)** (Kotlin): a complete subsystem, with a control service, a BFF, four
+- **[Payments](examples/payments-orchestrator/README.md)** (Kotlin): a complete subsystem, with a control service, a BFF, four
   gateways, an event hub, an event lake and a fault monitor. It uses deadlines, a circuit breaker and a rate limiter,
   and runs end to end on LocalStack. Start here.
 - **[SUT](examples/sut)** (Kotlin): a smaller system tracking serialized units, plus a regional health check.
